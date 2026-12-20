@@ -1,0 +1,45 @@
+name: Notifications
+
+on:
+  schedule:
+    - cron: '*/5 * * * *'      # toutes les 5 minutes (GitHub peut avoir quelques minutes de retard)
+  workflow_dispatch:
+    inputs:
+      test:
+        description: 'Envoyer une notification de test à tous les téléphones abonnés'
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  actions: write
+
+concurrency:
+  group: notifs
+  cancel-in-progress: false
+
+jobs:
+  envoyer:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: npm install --no-save --no-audit --no-fund web-push@3
+      - run: node notifs.js
+        env:
+          TZ: Europe/Paris
+          FAMILY_CODE: ${{ secrets.FAMILY_CODE }}
+          VAPID_PRIVATE_KEY: ${{ secrets.VAPID_PRIVATE_KEY }}
+          TEST: ${{ github.event_name == 'workflow_dispatch' && inputs.test }}
+      # GitHub coupe les tâches automatiques après 60 jours sans activité dans le dépôt : on les garde actives
+      - name: Garder les notifications actives
+        if: github.event_name == 'schedule'
+        run: |
+          if [ "$(date -u +%H)" = "03" ]; then
+            gh api -X PUT "repos/${{ github.repository }}/actions/workflows/notifs.yml/enable" || true
+          fi
+        env:
+          GH_TOKEN: ${{ github.token }}
