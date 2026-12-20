@@ -18,6 +18,13 @@ Ne pas changer `epoch` ni `seed`, sinon tout le planning est retiré au sort.
 3. **Settings → Pages** → Source : *Deploy from a branch*, Branch : `main` / `(root)` → Save.
 4. Une minute plus tard : https://ilyandinally.github.io/corvees/
 
+## Base partagée (Firebase)
+
+- Projet Firebase `corvees-maison`, Realtime Database (europe-west1). Config dans `CONFIG.firebase`.
+- Règles de sécurité : `database.rules.json` (à recoller dans Firebase → Realtime Database → Règles si on les change).
+- Chaque téléphone entre une fois le **code famille** dans Réglages → Famille connectée. Le code n'est jamais écrit dans le dépôt.
+- Partagé : cases cochées et profil de chacun (prénom, couleur, avatar). Le reste de la personnalisation (fond, thème, verre…) reste sur chaque téléphone.
+
 ## Ajouter sur l'iPhone
 
 Ouvrir le lien dans **Safari** → bouton **Partager** → **Sur l'écran d'accueil** → Ajouter.

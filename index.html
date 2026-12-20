@@ -258,14 +258,14 @@ const CONFIG = {
   ],
   // when.type : 'daily' (tous les jours) · 'days' (jours précis, 0 = dimanche … 6 = samedi)
   //             'week' (1 fois dans la semaine) · 'pickup' (veille des ramassages)
+  //             'every' (un jour sur n, en continu d'une semaine à l'autre)
   //             'after' (1 fois dans la semaine, débloquée quand la corvée « needs » est finie)
   // steps   : étapes à cocher dans l'ordre · exclude : personnes qui n'ont jamais cette corvée
   // group   : corvées partagées par plusieurs personnes (jamais la même personne sur deux créneaux,
   //           jamais 3 semaines de suite dans le groupe)
   tasks: [
     { id: 'pous-et', name: 'Poussière',   zone: 'Étage', icon: '🪶', weight: 2, when: { type: 'week' } },
-    { id: 'aspi-et', name: 'Aspirateur',  zone: 'Étage', icon: '🌀', weight: 2, when: { type: 'week' } },
-    { id: 'serp-et', name: 'Serpillière', zone: 'Étage', icon: '🫧', weight: 2, when: { type: 'week' }, note: "après l'aspirateur" },
+    { id: 'serp-et', name: 'Serpillière', zone: 'Étage', icon: '🫧', weight: 2, when: { type: 'week' } },
     { id: 'pous-rd', name: 'Poussière',   zone: 'Rez-de-chaussée', icon: '🪶', weight: 2, when: { type: 'week' } },
     { id: 'aspi-rd', name: 'Aspirateur',  zone: 'Rez-de-chaussée', icon: '🌀', weight: 2, when: { type: 'week' } },
     { id: 'serp-rd', name: 'Serpillière', zone: 'Rez-de-chaussée', icon: '🫧', weight: 2, when: { type: 'week' }, note: "après l'aspirateur" },
@@ -274,11 +274,11 @@ const CONFIG = {
     { id: 'lessive', name: 'Lessive',     icon: '🧺', weight: 3, when: { type: 'days', days: [3, 6] },
       steps: ['Lancer la machine', 'Passer au sèche-linge'] },
     { id: 'repass',  name: 'Repassage',   icon: '👔', weight: 3, when: { type: 'after', needs: 'lessive' } },
-    { id: 'bacs',    name: 'Sortir les bacs dans la rue', icon: '🚛', weight: 2, when: { type: 'pickup' } },
-    { id: 'sacs',    name: 'Descendre les sacs dans les bacs extérieurs', icon: '🗑️', weight: 1, when: { type: 'week' }, note: 'dès que la poubelle est pleine' },
+    { id: 'bacs',    name: 'Sortir le bac dans la rue', icon: '🚛', weight: 2, when: { type: 'pickup' } },
+    { id: 'sacs',    name: 'Descendre les sacs dans les bacs extérieurs', icon: '🗑️', weight: 2, when: { type: 'every', n: 2 } },
   ],
-  // Jours de ramassage par défaut (0 = dimanche … 6 = samedi) — modifiables dans Réglages
-  pickup: { om: 2, tri: 5 },
+  // Jours de ramassage des ordures ménagères (0 = dimanche … 6 = samedi) : le bac sort la veille au soir
+  pickupDays: [1, 4],
   epoch: [2026, 0, 5],   // lundi de départ du tirage (ne pas changer, sinon tout le planning change)
   seed: 20261221,
   // Base partagée (Firebase) : coller ici le bloc « firebaseConfig » donné par la console Firebase.
@@ -297,21 +297,20 @@ const CONFIG = {
 /* ===================================================================== */
 const DAYS  = ['dimanche','lundi','mardi','mercredi','jeudi','vendredi','samedi'];
 const DSHORT = ['dim','lun','mar','mer','jeu','ven','sam'];
-const PICKUP_LABEL = { om: { name: 'Ordures ménagères', dot: '🟫' }, tri: { name: 'Tri sélectif', dot: '🟨' } };
 const $ = s => document.querySelector(s);
 const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 
 /* ---------- stockage local ---------- */
 const STORE_KEY = 'corvees.v1';
-const state = Object.assign({ me: null, pickup: null, checks: {}, custom: {} }, JSON.parse(localStorage.getItem(STORE_KEY) || '{}'));
+const state = Object.assign({ me: null, checks: {}, custom: {} }, JSON.parse(localStorage.getItem(STORE_KEY) || '{}'));
+delete state.pickup;   // ancien réglage des jours de ramassage, plus utilisé
 const save = () => {
   try { localStorage.setItem(STORE_KEY, JSON.stringify(state)); return true; }
   catch (e) { toast('Mémoire pleine : choisis une photo plus légère'); return false; }
 };
-const pickup = () => state.pickup || CONFIG.pickup;
 
 /* ---------- base partagée (le branchement Firebase est dans le script du bas) ---------- */
-const cloud = { status: 'local', write: null, setPickup: null, error: '' };
+const cloud = { status: 'local', write: null, error: '' };
 const FAMILY_RE = /^[a-z0-9-]{10,40}$/;
 const synced = () => !!(CONFIG.firebase && state.family);
 const CLOUD_LABEL = { local: '⚪ Pas connecté', connecting: '🟡 Connexion…', online: '🟢 Synchronisé', offline: '🟠 Hors ligne (envoi au retour du réseau)', error: '🔴 Erreur' };
@@ -338,7 +337,39 @@ const BACKGROUNDS = {
 };
 const darkMQ = matchMedia('(prefers-color-scheme: dark)');
 const isDark = () => { const t = look().theme; return t === 'dark' || (t === 'auto' && darkMQ.matches); };
-const colorOf = p => (p.id === state.me && look().color) || p.color;
+const colorOf = p => p.color;
+
+/* ---------- profils (prénom, couleur, avatar) : partagés avec la famille ---------- */
+const BASE_PEOPLE = CONFIG.people.map(p => Object.assign({}, p));
+const HEX = /^#[0-9a-f]{6}$/i;
+const PROFILE_KEYS = ['name', 'color', 'avatarType', 'emoji', 'photo'];
+if (!state.profiles || typeof state.profiles !== 'object') state.profiles = {};
+// ancienne version : la couleur et l'avatar étaient dans la personnalisation du téléphone
+if (state.me && !state.profiles[state.me] && state.custom) {
+  const m = {};
+  for (const k of ['color', 'avatarType', 'emoji', 'photo']) if (state.custom[k] != null) m[k] = state.custom[k];
+  if (Object.keys(m).length) state.profiles[state.me] = Object.assign(m, { t: Date.now() });
+}
+function refreshPeople() {
+  for (const p of CONFIG.people) {
+    const b = BASE_PEOPLE.find(x => x.id === p.id), pr = state.profiles[p.id] || {};
+    p.name = typeof pr.name === 'string' && pr.name.trim() ? pr.name.trim().slice(0, 20) : b.name;
+    p.color = HEX.test(pr.color || '') ? pr.color : b.color;
+    p.avatarType = pr.avatarType === 'emoji' || pr.avatarType === 'photo' ? pr.avatarType : 'initial';
+    p.emoji = typeof pr.emoji === 'string' && pr.emoji ? pr.emoji.slice(0, 16) : '😎';
+    p.photo = typeof pr.photo === 'string' && /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(pr.photo) ? pr.photo : null;
+  }
+}
+refreshPeople();
+// change mon profil, l'enregistre ici et l'envoie à la famille
+function setProfile(changes) {
+  const prev = state.profiles[state.me];
+  state.profiles[state.me] = Object.assign({}, prev, changes, { t: Date.now() });
+  if (!save()) { state.profiles[state.me] = prev; return false; }
+  if (cloud.setProfile) cloud.setProfile(state.me, state.profiles[state.me]);
+  refreshPeople(); renderAll();
+  return true;
+}
 
 function applyLook() {
   const L = look(), root = document.documentElement, dark = isDark(), me = person(state.me);
@@ -478,10 +509,13 @@ function occurrences(t, d) {
              locked: prev && !state.checks[prev] ? `D'abord : ${t.steps[i - 1].toLowerCase()}` : null };
   });
   if (due) return [{ id: `${t.id}|${k}`, label: t.name }];
+  if (w.type === 'every') {
+    const n = Math.round((utc(d) - utc(EPOCH)) / 864e5);
+    return n % w.n === 0 ? [{ id: `${t.id}|${k}`, label: t.name }] : [];
+  }
   if (w.type === 'pickup') {
-    return Object.entries(pickup()).filter(([, pd]) => (pd + 6) % 7 === day)
-      .map(([kind]) => ({ id: `${t.id}|${kind}|${k}`, label: `Sortir le bac ${PICKUP_LABEL[kind].name.toLowerCase()}`,
-                          sub: `${PICKUP_LABEL[kind].dot} ramassage demain matin · ce soir` }));
+    return CONFIG.pickupDays.some(pd => (pd + 6) % 7 === day)
+      ? [{ id: `${t.id}|om|${k}`, label: 'Sortir le bac des ordures ménagères', sub: 'ce soir · ramassage demain matin' }] : [];
   }
   return [];
 }
@@ -489,7 +523,8 @@ function scheduleLabel(t) {
   const w = t.when;
   if (w.type === 'daily') return 'tous les jours';
   if (w.type === 'days') return w.days.map(d => DSHORT[d]).join(' + ');
-  if (w.type === 'pickup') { const p = pickup(); return `${DSHORT[(p.om+6)%7]} + ${DSHORT[(p.tri+6)%7]} soir`; }
+  if (w.type === 'pickup') return CONFIG.pickupDays.map(pd => DSHORT[(pd + 6) % 7]).join(' + ') + ' soir';
+  if (w.type === 'every') return `1 jour sur ${w.n}`;
   if (w.type === 'after') return `après la ${task(w.needs).name.toLowerCase()}`;
   return '1×/sem';
 }
@@ -537,12 +572,9 @@ function todayProgress(pid, now) {
 const person = id => CONFIG.people.find(p => p.id === id);
 function avatar(p) {
   const c = colorOf(p), bg = `background:linear-gradient(145deg,${c},color-mix(in srgb,${c} 60%,#000))`;
-  if (p.id === state.me) {
-    const L = look();
-    if (L.avatarType === 'photo' && L.photo) return `<div class="avatar" style="${bg}"><img src="${L.photo}" alt=""></div>`;
-    if (L.avatarType === 'emoji') return `<div class="avatar emo" style="${bg}">${L.emoji}</div>`;
-  }
-  return `<div class="avatar" style="${bg}">${esc(p.name[0])}</div>`;
+  if (p.avatarType === 'photo' && p.photo) return `<div class="avatar" style="${bg}"><img src="${p.photo}" alt=""></div>`;
+  if (p.avatarType === 'emoji') return `<div class="avatar emo" style="${bg}">${esc(p.emoji)}</div>`;
+  return `<div class="avatar" style="${bg}">${esc([...p.name][0].toUpperCase())}</div>`;
 }
 const CHECK = '<div class="check"><svg viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg></div>';
 const LOCK = '<div class="check lock"><svg viewBox="0 0 24 24"><rect x="6" y="11" width="12" height="9" rx="2"/><path d="M8.5 11V8a3.5 3.5 0 0 1 7 0v3"/></svg></div>';
@@ -630,20 +662,14 @@ function renderWeek() {
 }
 
 function renderSettings() {
-  const p = pickup();
-  const opts = sel => DAYS.map((d, i) => `<option value="${i}" ${i === sel ? 'selected' : ''}>${d}</option>`).join('');
   $('#v-settings').innerHTML = `<h1>Réglages</h1><p class="sub">sur ce téléphone</p>
   <h2>Je suis</h2><div class="card glass"><div class="people">${peopleButtons()}</div></div>
   <h2>Apparence</h2><div class="card glass"><div class="row tap" data-view="custom"><div class="ico">🎨</div>
     <div class="txt"><div class="t1">Personnaliser</div><div class="t2">couleur, avatar, fond, effet verre…</div></div><span class="chev">›</span></div></div>
   <h2>Famille connectée</h2><div class="card glass">${familyBlock()}</div>
-  <h2>Jours de ramassage${synced() ? ' · partagés' : ''}</h2><div class="card glass">
-    <div class="row"><div class="ico">🟫</div><div class="txt"><div class="t1">Ordures ménagères</div><div class="t2">bac sorti la veille au soir</div></div><select data-pickup="om">${opts(p.om)}</select></div>
-    <div class="row"><div class="ico">🟨</div><div class="txt"><div class="t1">Tri sélectif</div><div class="t2">bac sorti la veille au soir</div></div><select data-pickup="tri">${opts(p.tri)}</select></div>
-  </div>
   <h2>Données</h2><div class="card glass"><button class="btn" id="reset">Décocher toutes mes cases</button></div>
   <p class="foot">Le tirage au sort change chaque lundi et il est le même sur les téléphones de toute la famille.<br>
-  ${synced() ? 'Les cases cochées et les jours de ramassage sont partagés avec la famille ; la personnalisation reste sur ce téléphone.'
+  ${synced() ? 'Les cases cochées sont partagées avec la famille ; la personnalisation reste sur ce téléphone.'
              : 'Les cases cochées et les réglages restent sur ce téléphone.'}<br><br>
   Sur iPhone : Safari → Partager → « Sur l'écran d'accueil »</p>`;
 }
@@ -664,29 +690,35 @@ const peopleButtons = () => CONFIG.people.map(p =>
 function renderCustom() {
   const L = look(), me = person(state.me);
   if (!me) { $('#v-custom').innerHTML = ''; return; }
-  const myColor = colorOf(me), dark = isDark();
-  const chips = (key, opts) => `<div class="chips">${opts.map(([v, label]) =>
-    `<button class="chip ${String(L[key]) === String(v) ? 'on' : ''}" data-set="${key}" data-val="${v}">${label}</button>`).join('')}</div>`;
+  const myColor = colorOf(me), dark = isDark(), baseColor = BASE_PEOPLE.find(p => p.id === me.id);
+  const chips = (key, opts, src = L) => `<div class="chips">${opts.map(([v, label]) =>
+    `<button class="chip ${String(src[key]) === String(v) ? 'on' : ''}" data-set="${key}" data-val="${v}">${label}</button>`).join('')}</div>`;
   const toggle = (key, ico, t1, t2) => `<div class="row"><div class="ico">${ico}</div><div class="txt"><div class="t1">${t1}</div><div class="t2">${t2}</div></div>
     <button class="sw ${L[key] ? 'on' : ''}" data-toggle="${key}" aria-label="${t1}"></button></div>`;
 
   let h = `<button class="back" data-view="settings"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg>Réglages</button>
-  <h1>Personnaliser</h1><p class="sub">seulement sur ce téléphone</p>
+  <h1>Personnaliser</h1><p class="sub">${synced() ? 'ton profil est vu par toute la famille' : 'sur ce téléphone'}</p>
+
+  <h2>Mon prénom</h2><div class="card glass"><div class="fcode" style="padding:14px">
+    <input id="name-input" type="text" maxlength="20" value="${esc(me.name)}" placeholder="${esc(baseColor.name)}" autocomplete="off" aria-label="Mon prénom">
+    <button class="pickbtn" id="name-save">OK</button></div></div>
 
   <h2>Ma couleur</h2><div class="card glass pad"><div class="swatches">
-    ${[me.color, ...SWATCHES.filter(c => c !== me.color)].map(c =>
+    ${[baseColor.color, ...SWATCHES.filter(c => c !== baseColor.color)].map(c =>
       `<button class="sw-c ${c === myColor ? 'on' : ''}" style="background:${c};--c:${c}" data-set="color" data-val="${c}" aria-label="${c}"></button>`).join('')}
-    <label class="sw-c free ${SWATCHES.includes(myColor) || myColor === me.color ? '' : 'on'}" style="--c:${myColor}" aria-label="Couleur libre">
+    <label class="sw-c free ${SWATCHES.includes(myColor) || myColor === baseColor.color ? '' : 'on'}" style="--c:${myColor}" aria-label="Couleur libre">
       <input type="color" id="free-color" value="${myColor}"></label>
   </div></div>
 
   <h2>Mon avatar</h2><div class="card glass pad">
-    <div class="avbig">${avatar(me)}<div class="txt"><div class="t1">${esc(me.name)}</div><div class="t2">visible dans Semaine et Réglages</div></div></div>
-    ${chips('avatarType', [['initial', 'Initiale'], ['emoji', 'Émoji'], ['photo', 'Photo']])}
-    ${L.avatarType === 'emoji' ? `<div class="emojis">${EMOJIS.map(e =>
-      `<button class="${e === L.emoji ? 'on' : ''}" data-set="emoji" data-val="${e}">${e}</button>`).join('')}</div>` : ''}
-    ${L.avatarType === 'photo' ? `<button class="pickbtn" data-pick="file-avatar">${L.photo ? 'Changer de photo' : 'Choisir une photo'}</button>` : ''}
+    <div class="avbig">${avatar(me)}<div class="txt"><div class="t1">${esc(me.name)}</div><div class="t2">${synced() ? 'visible sur les téléphones de la famille' : 'visible dans Semaine et Réglages'}</div></div></div>
+    ${chips('avatarType', [['initial', 'Initiale'], ['emoji', 'Émoji'], ['photo', 'Photo']], me)}
+    ${me.avatarType === 'emoji' ? `<div class="emojis">${EMOJIS.map(e =>
+      `<button class="${e === me.emoji ? 'on' : ''}" data-set="emoji" data-val="${e}">${e}</button>`).join('')}</div>` : ''}
+    ${me.avatarType === 'photo' ? `<button class="pickbtn" data-pick="file-avatar">${me.photo ? 'Changer de photo' : 'Choisir une photo'}</button>` : ''}
   </div>
+
+  <p class="foot" style="margin-top:22px">Tout ce qui suit reste sur ce téléphone.</p>
 
   <h2>Fond d'écran</h2><div class="card glass pad"><div class="tiles">
     ${Object.entries(BACKGROUNDS).map(([id, b]) => { const c = dark ? b.dark : b.light;
@@ -751,7 +783,10 @@ document.addEventListener('click', e => {
   const set = e.target.closest('[data-set]');
   if (set) {
     const k = set.dataset.set, v = set.dataset.val;
-    if (k === 'avatarType' && v === 'photo' && !look().photo) { $('#file-avatar').click(); return; }
+    if (PROFILE_KEYS.includes(k)) {
+      if (k === 'avatarType' && v === 'photo' && !person(state.me).photo) { $('#file-avatar').click(); return; }
+      setProfile({ [k]: v }); return;
+    }
     setLook(k, v); return;
   }
   const tg = e.target.closest('[data-toggle]');
@@ -761,6 +796,7 @@ document.addEventListener('click', e => {
     if (pick.dataset.pick === 'file-bg' && look().bgPhoto && look().bg !== 'photo') { setLook('bg', 'photo'); return; }
     $('#' + pick.dataset.pick).click(); return;
   }
+  if (e.target.id === 'name-save') { saveName(); return; }
   if (e.target.id === 'family-connect') {
     const code = $('#family-input').value.trim().toLowerCase().replace(/\s+/g, '-');
     if (!FAMILY_RE.test(code)) { toast('10 caractères minimum : lettres, chiffres ou tirets'); return; }
@@ -790,26 +826,29 @@ document.addEventListener('click', e => {
   }
 });
 document.addEventListener('change', e => {
-  const s = e.target.closest('[data-pickup]');
-  if (s) {
-    state.pickup = Object.assign({}, pickup(), { [s.dataset.pickup]: +s.value }); save();
-    if (cloud.setPickup) cloud.setPickup(state.pickup);
-    renderAll(); toast(synced() ? 'Jours enregistrés pour toute la famille' : 'Jours enregistrés'); return;
-  }
   if (e.target.id === 'glass-range') { setLook('glass', +e.target.value); return; }
-  if (e.target.id === 'free-color') { setLook('color', e.target.value); return; }
+  if (e.target.id === 'free-color') { setProfile({ color: e.target.value }); return; }
   if (e.target.id === 'file-avatar' || e.target.id === 'file-bg') {
     const f = e.target.files[0], isBg = e.target.id === 'file-bg';
     e.target.value = '';
     if (!f) return;
     loadImage(f, isBg ? 1100 : 240, !isBg).then(url => {
+      if (!isBg) { setProfile({ photo: url, avatarType: 'photo' }); return; }
       const prev = state.custom;
-      state.custom = Object.assign({}, prev, isBg ? { bgPhoto: url, bg: 'photo' } : { photo: url, avatarType: 'photo' });
+      state.custom = Object.assign({}, prev, { bgPhoto: url, bg: 'photo' });
       if (!save()) { state.custom = prev; return; }
       renderAll();
     }).catch(() => toast("Impossible de lire cette image"));
   }
 });
+function saveName() {
+  const inp = $('#name-input'); if (!inp) return;
+  const v = inp.value.trim().replace(/\s+/g, ' ').slice(0, 20);
+  inp.blur();
+  if (v === person(state.me).name) return;
+  if (setProfile({ name: v || null })) toast(synced() ? 'Prénom changé pour toute la famille' : 'Prénom changé');
+}
+document.addEventListener('keydown', e => { if (e.target.id === 'name-input' && e.key === 'Enter') { e.preventDefault(); saveName(); } });
 /* aperçu en direct pendant qu'on glisse le curseur ou choisit la couleur */
 document.addEventListener('input', e => {
   if (e.target.id === 'glass-range') { state.custom = Object.assign({}, state.custom, { glass: +e.target.value }); applyLook(); }
@@ -853,7 +892,11 @@ async function cloudStart() {
 
     cloud.write = (id, on) => (on ? db.set(ref(`checks/${id}`), { by: state.me || '?', t: db.serverTimestamp() })
                                   : db.remove(ref(`checks/${id}`))).catch(fail);
-    cloud.setPickup = p => db.set(ref('pickup'), { om: p.om, tri: p.tri }).catch(fail);
+    cloud.setProfile = (id, p) => {
+      const out = { t: db.serverTimestamp() };
+      for (const k of PROFILE_KEYS) if (p[k] != null && p[k] !== '') out[k] = p[k];
+      return db.set(ref(`profils/${id}`), out).catch(fail);
+    };
 
     db.onValue(db.ref(d, '.info/connected'), s => { if (cloud.status !== 'error') setCloudStatus(s.val() ? 'online' : 'offline'); });
 
@@ -875,13 +918,23 @@ async function cloudStart() {
       setCloudStatus(cloud.status === 'error' ? 'online' : cloud.status);
     }, fail);
 
-    db.onValue(ref('pickup'), snap => {
-      const p = snap.val();
-      if (p && (!state.pickup || p.om !== state.pickup.om || p.tri !== state.pickup.tri)) {
-        state.pickup = { om: p.om, tri: p.tri }; save();
-        renderToday(); renderWeek();
-        if (!document.activeElement || document.activeElement.id !== 'family-input') renderSettings();
-      } else if (!p && state.pickup) cloud.setPickup(state.pickup);   // premier téléphone connecté : il partage ses jours
+    // profils : prénom, couleur et avatar de chacun, vus par toute la famille
+    let firstProfiles = true;
+    db.onValue(ref('profils'), snap => {
+      const remote = snap.val() || {};
+      if (firstProfiles) {
+        firstProfiles = false;
+        const mine = state.me && state.profiles[state.me];
+        // ce téléphone a un profil plus récent que la base (changé hors ligne ou avant la connexion) : il l'envoie
+        if (mine && (!remote[state.me] || (mine.t || 0) > (remote[state.me].t || 0))) {
+          cloud.setProfile(state.me, mine); remote[state.me] = mine;
+        }
+      }
+      state.profiles = remote; save();
+      refreshPeople(); applyLook(); renderToday(); renderWeek();
+      $('#onboard-people').innerHTML = peopleButtons();
+      const typing = document.activeElement && /^(name-input|family-input)$/.test(document.activeElement.id);
+      if (!typing) { renderSettings(); renderCustom(); }
     }, fail);
 
     renderAll();
