@@ -52,8 +52,12 @@ body{
 @keyframes drift3{to{transform:translate(10vmax,-12vmax) scale(1.1)}}
 @media (prefers-reduced-motion:reduce){.blob{animation:none!important}}
 body.no-anim .blob{animation:none!important}
-.bgphoto{position:absolute;inset:-60px;background:center/cover no-repeat;filter:blur(22px) saturate(1.25);display:none}
-.bgshade{position:absolute;inset:0;background:var(--base);opacity:.32;display:none}
+.bgphoto{position:absolute;inset:0;background:center/cover no-repeat;display:none}
+/* léger voile seulement en haut (titres) et en bas (barre d'onglets) : le milieu de la photo reste net */
+.bgshade{position:absolute;inset:0;display:none;
+  background:linear-gradient(to bottom,color-mix(in srgb,var(--base) 55%,transparent) 0,transparent 32%,transparent 72%,color-mix(in srgb,var(--base) 40%,transparent) 100%)}
+body.has-photo .app h1,body.has-photo .app h2,body.has-photo .app .sub,body.has-photo .app .foot{
+  text-shadow:0 0 12px var(--base),0 0 3px var(--base)}
 body.has-photo .bgphoto,body.has-photo .bgshade{display:block}
 body.has-photo .blob{display:none}
 
@@ -246,6 +250,8 @@ select{appearance:none;-webkit-appearance:none;border:0;font:600 15px inherit;fo
 <div class="toast glass" id="toast"></div>
 
 <script>
+// Les blocs « logique » sont aussi lus par notifs.js, le programme qui envoie les notifications.
+// <logique>
 /* =====================================================================
    RÉGLAGES DE LA FAMILLE — modifier ici
    ===================================================================== */
@@ -268,17 +274,23 @@ const CONFIG = {
     { id: 'serp-et', name: 'Serpillière', zone: 'Étage', icon: '🫧', weight: 2, when: { type: 'week' } },
     { id: 'pous-rd', name: 'Poussière',   zone: 'Rez-de-chaussée', icon: '🪶', weight: 2, when: { type: 'week' } },
     { id: 'aspi-rd', name: 'Aspirateur',  zone: 'Rez-de-chaussée', icon: '🌀', weight: 2, when: { type: 'week' } },
-    { id: 'serp-rd', name: 'Serpillière', zone: 'Rez-de-chaussée', icon: '🫧', weight: 2, when: { type: 'week' }, note: "après l'aspirateur" },
+    { id: 'serp-rd', name: 'Serpillière', zone: 'Rez-de-chaussée', icon: '🫧', weight: 2, when: { type: 'week' }, note: "après l'aspirateur",
+      ready: { after: 'aspi-rd', msg: "Aspirateur du rez-de-chaussée fait : tu peux passer la serpillière." } },
     { id: 'lv-a',    name: 'Vider le lave-vaisselle', icon: '🍽️', weight: 2, when: { type: 'days', days: [1, 3, 5, 0] }, exclude: ['maman'], group: 'lv' },
     { id: 'lv-b',    name: 'Vider le lave-vaisselle', icon: '🍽️', weight: 2, when: { type: 'days', days: [2, 4, 6] },    exclude: ['maman'], group: 'lv' },
     { id: 'lessive', name: 'Lessive',     icon: '🧺', weight: 3, when: { type: 'days', days: [3, 6] },
       steps: ['Lancer la machine', 'Passer au sèche-linge'] },
-    { id: 'repass',  name: 'Repassage',   icon: '👔', weight: 3, when: { type: 'after', needs: 'lessive' } },
+    { id: 'repass',  name: 'Repassage',   icon: '👔', weight: 3, when: { type: 'after', needs: 'lessive' },
+      ready: { after: 'lessive', msg: 'Sèche-linge fait : le linge est prêt à être repassé.' } },
     { id: 'bacs',    name: 'Sortir le bac dans la rue', icon: '🚛', weight: 2, when: { type: 'pickup' } },
     { id: 'sacs',    name: 'Descendre les sacs dans les bacs extérieurs', icon: '🗑️', weight: 2, when: { type: 'every', n: 2 } },
   ],
   // Jours de ramassage des ordures ménagères (0 = dimanche … 6 = samedi) : le bac sort la veille au soir
   pickupDays: [1, 4],
+  // ready : notification « tu peux commencer » quand la corvée « after » est faite
+  // Notifications : 18 h (ce qu'il reste à faire aujourd'hui) · lundi 8 h (corvées de la semaine) · « ready »
+  notif: { evening: 18, monday: 8 },
+  vapidPublicKey: 'BC10HtecbG420j7xrKSXbOx3H-D1jKlWhZrmLOdyta8U93h1kizWHs5A-979yHB_kr-SJkrTFYBvhS-eOfJB_Xw',
   epoch: [2026, 0, 5],   // lundi de départ du tirage (ne pas changer, sinon tout le planning change)
   seed: 20261221,
   // Base partagée (Firebase) : coller ici le bloc « firebaseConfig » donné par la console Firebase.
@@ -297,6 +309,7 @@ const CONFIG = {
 /* ===================================================================== */
 const DAYS  = ['dimanche','lundi','mardi','mercredi','jeudi','vendredi','samedi'];
 const DSHORT = ['dim','lun','mar','mer','jeu','ven','sam'];
+// </logique>
 const $ = s => document.querySelector(s);
 const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 
@@ -378,12 +391,18 @@ function applyLook() {
   const bg = BACKGROUNDS[L.bg] || BACKGROUNDS.aurore, cols = dark ? bg.dark : bg.light;
   cols.forEach((c, i) => root.style.setProperty('--b' + (i + 1), c));
   const g = L.glass / 100;                                 // 0 = très transparent · 1 = très givré
-  root.style.setProperty('--ga', (dark ? .02 + g * .2 : .12 + g * .6).toFixed(3));
-  root.style.setProperty('--gs', (dark ? .08 + g * .2 : .3 + g * .5).toFixed(3));
-  root.style.setProperty('--blur', Math.round(6 + g * 38) + 'px');
+  const photo = L.bg === 'photo' && L.bgPhoto;
+  if (photo) {   // avec une photo, « Transparent » laisse vraiment voir la photo à travers les cartes
+    root.style.setProperty('--ga', (dark ? .12 + g * .45 : .14 + g * .62).toFixed(3));
+    root.style.setProperty('--gs', (dark ? .2 + g * .4 : .3 + g * .5).toFixed(3));
+    root.style.setProperty('--blur', Math.round(g * 30) + 'px');
+  } else {
+    root.style.setProperty('--ga', (dark ? .02 + g * .2 : .12 + g * .6).toFixed(3));
+    root.style.setProperty('--gs', (dark ? .08 + g * .2 : .3 + g * .5).toFixed(3));
+    root.style.setProperty('--blur', Math.round(6 + g * 38) + 'px');
+  }
   root.style.setProperty('--zoom', { s: .9, m: 1, l: 1.13 }[L.text] || 1);
   document.body.classList.toggle('no-anim', !L.anim);
-  const photo = L.bg === 'photo' && L.bgPhoto;
   document.body.classList.toggle('has-photo', !!photo);
   $('#bgphoto').style.backgroundImage = photo ? `url(${L.bgPhoto})` : '';
   document.querySelector('meta[name=theme-color]').content = dark ? '#0d0b1f' : '#eef0fb';
@@ -429,6 +448,7 @@ function confetti() {
   })(t0);
 }
 
+// <logique>
 /* ---------- dates ---------- */
 const startOfDay = d => new Date(d.getFullYear(), d.getMonth(), d.getDate());
 const addDays = (d, n) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + n);
@@ -547,6 +567,7 @@ function weekItem(t, mon) {
   return it;
 }
 const title = t => t.zone ? `${t.name} · ${t.zone}` : t.name;
+// </logique>
 
 /* ce qui était à faire jusqu'à aujourd'hui inclus (semaine en cours), tâche par tâche */
 function weekProgress(pid, now) {
@@ -661,12 +682,64 @@ function renderWeek() {
   $('#v-week').innerHTML = h;
 }
 
+/* ---------- notifications (envoyées par notifs.js via GitHub Actions) ---------- */
+const pushSupported = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+const pushOn = () => !!(state.push && state.push.pid === state.me && pushSupported() && Notification.permission === 'granted');
+function notifBlock() {
+  const row = (ico, t1, t2) => `<div class="row"><div class="ico">${ico}</div><div class="txt"><div class="t1">${t1}</div><div class="t2">${t2}</div></div></div>`;
+  const what = `<div class="t2" style="padding:0 16px 12px">${CONFIG.notif.evening} h : ce qu'il te reste à faire aujourd'hui · lundi ${CONFIG.notif.monday} h : tes corvées de la semaine · quand ta corvée peut commencer (linge prêt, aspirateur fait)</div>`;
+  if (!synced()) return row('🔕', 'Notifications', "connecte d'abord la famille ci-dessus");
+  if (!pushSupported()) return row('📲', 'Pas disponible ici', "sur iPhone : ouvre l'appli depuis son icône sur l'écran d'accueil (iOS 16.4 ou plus récent)");
+  if (Notification.permission === 'denied') return row('🔕', 'Notifications bloquées', "Réglages de l'iPhone → Notifications → Corvées → Autoriser");
+  if (pushOn()) return row('🔔', 'Activées sur ce téléphone', `pour ${esc(person(state.me).name)}`) + what +
+    `<div class="fcode"><button class="pickbtn" id="push-test" style="flex:1">Tester</button><button class="pickbtn" id="push-off" style="flex:1;background:var(--glass-strong);color:var(--text)">Désactiver</button></div>`;
+  return what + `<div class="fcode"><button class="pickbtn" id="push-on" style="flex:1">🔔 Activer les notifications</button></div>`;
+}
+const b64uToBytes = s => { const b = atob(s.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - s.length % 4) % 4)); return Uint8Array.from(b, c => c.charCodeAt(0)); };
+async function subId(endpoint) {
+  const h = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(endpoint)));
+  return [...h.slice(0, 10)].map(x => x.toString(16).padStart(2, '0')).join('');
+}
+const subData = p => ({ endpoint: p.endpoint, p256dh: p.p256dh, auth: p.auth });
+async function enablePush() {
+  try {
+    const perm = await Notification.requestPermission();      // doit venir directement du toucher (iPhone)
+    if (perm !== 'granted') { toast('Notifications refusées'); renderSettings(); return; }
+    await navigator.serviceWorker.register('sw.js');
+    const reg = await navigator.serviceWorker.ready;
+    let sub = await reg.pushManager.getSubscription();
+    if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64uToBytes(CONFIG.vapidPublicKey) });
+    const j = sub.toJSON(), sid = await subId(j.endpoint);
+    if (state.push && state.push.pid !== state.me && cloud.setSub) cloud.setSub(state.push.pid, state.push.sid, null);
+    state.push = { sid, pid: state.me, endpoint: j.endpoint, p256dh: j.keys.p256dh, auth: j.keys.auth }; save();
+    if (cloud.setSub) cloud.setSub(state.me, sid, subData(state.push));
+    renderSettings(); toast('Notifications activées 🔔');
+  } catch (e) { toast("Impossible d'activer les notifications"); console.error(e); }
+}
+async function disablePush() {
+  try { const reg = await navigator.serviceWorker.ready; const sub = await reg.pushManager.getSubscription(); if (sub) await sub.unsubscribe(); } catch (e) {}
+  if (state.push && cloud.setSub) cloud.setSub(state.push.pid, state.push.sid, null);
+  state.push = null; save(); renderSettings(); toast('Notifications désactivées');
+}
+async function testPush() {
+  const reg = await navigator.serviceWorker.ready;
+  reg.showNotification('🔔 Corvées', { body: 'Les notifications marchent sur ce téléphone.', icon: 'icon-192.png' });
+}
+// changement de « Je suis » : l'abonnement de ce téléphone suit la personne
+function movePush() {
+  if (!state.push || state.push.pid === state.me || !state.me) return;
+  if (cloud.setSub) { cloud.setSub(state.push.pid, state.push.sid, null); cloud.setSub(state.me, state.push.sid, subData(state.push)); }
+  state.push.pid = state.me; save();
+}
+if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+
 function renderSettings() {
   $('#v-settings').innerHTML = `<h1>Réglages</h1><p class="sub">sur ce téléphone</p>
   <h2>Je suis</h2><div class="card glass"><div class="people">${peopleButtons()}</div></div>
   <h2>Apparence</h2><div class="card glass"><div class="row tap" data-view="custom"><div class="ico">🎨</div>
     <div class="txt"><div class="t1">Personnaliser</div><div class="t2">couleur, avatar, fond, effet verre…</div></div><span class="chev">›</span></div></div>
   <h2>Famille connectée</h2><div class="card glass">${familyBlock()}</div>
+  <h2>Notifications</h2><div class="card glass">${notifBlock()}</div>
   <h2>Données</h2><div class="card glass"><button class="btn" id="reset">Décocher toutes mes cases</button></div>
   <p class="foot">Le tirage au sort change chaque lundi et il est le même sur les téléphones de toute la famille.<br>
   ${synced() ? 'Les cases cochées sont partagées avec la famille ; la personnalisation reste sur ce téléphone.'
@@ -797,6 +870,9 @@ document.addEventListener('click', e => {
     $('#' + pick.dataset.pick).click(); return;
   }
   if (e.target.id === 'name-save') { saveName(); return; }
+  if (e.target.id === 'push-on') { enablePush(); return; }
+  if (e.target.id === 'push-off') { disablePush(); return; }
+  if (e.target.id === 'push-test') { testPush(); return; }
   if (e.target.id === 'family-connect') {
     const code = $('#family-input').value.trim().toLowerCase().replace(/\s+/g, '-');
     if (!FAMILY_RE.test(code)) { toast('10 caractères minimum : lettres, chiffres ou tirets'); return; }
@@ -814,7 +890,7 @@ document.addEventListener('click', e => {
   }
   const me = e.target.closest('[data-me]');
   if (me) {
-    state.me = me.dataset.me; save();
+    state.me = me.dataset.me; save(); movePush();
     $('#onboard').classList.remove('on');
     renderAll();
     return;
@@ -892,6 +968,9 @@ async function cloudStart() {
 
     cloud.write = (id, on) => (on ? db.set(ref(`checks/${id}`), { by: state.me || '?', t: db.serverTimestamp() })
                                   : db.remove(ref(`checks/${id}`))).catch(fail);
+    cloud.setSub = (pid, sid, v) => (v ? db.set(ref(`abos/${pid}/${sid}`), Object.assign({}, v, { t: db.serverTimestamp() }))
+                                       : db.remove(ref(`abos/${pid}/${sid}`))).catch(fail);
+    if (state.push && state.push.pid) cloud.setSub(state.push.pid, state.push.sid, subData(state.push));   // au cas où il manquerait dans la base
     cloud.setProfile = (id, p) => {
       const out = { t: db.serverTimestamp() };
       for (const k of PROFILE_KEYS) if (p[k] != null && p[k] !== '') out[k] = p[k];
