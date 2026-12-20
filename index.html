@@ -95,6 +95,9 @@ h2{font-size:13px;font-weight:600;text-transform:uppercase;letter-spacing:.06em;
 .row.done .check{background:var(--accent);border-color:var(--accent);transform:scale(1.06);
   box-shadow:0 4px 14px color-mix(in srgb,var(--accent) 50%,transparent)}
 .row.done .check svg{stroke-dashoffset:0}
+.row.locked .t1,.row.locked .ico{opacity:.55}
+.check.lock{border-style:dashed}
+.check.lock svg{stroke:var(--text-3);stroke-width:2;stroke-dasharray:none;stroke-dashoffset:0}
 
 .empty{padding:22px 18px;text-align:center;color:var(--text-2);font-size:15px}
 .empty b{display:block;font-size:30px;margin-bottom:6px}
@@ -255,6 +258,10 @@ const CONFIG = {
   ],
   // when.type : 'daily' (tous les jours) · 'days' (jours précis, 0 = dimanche … 6 = samedi)
   //             'week' (1 fois dans la semaine) · 'pickup' (veille des ramassages)
+  //             'after' (1 fois dans la semaine, débloquée quand la corvée « needs » est finie)
+  // steps   : étapes à cocher dans l'ordre · exclude : personnes qui n'ont jamais cette corvée
+  // group   : corvées partagées par plusieurs personnes (jamais la même personne sur deux créneaux,
+  //           jamais 3 semaines de suite dans le groupe)
   tasks: [
     { id: 'pous-et', name: 'Poussière',   zone: 'Étage', icon: '🪶', weight: 2, when: { type: 'week' } },
     { id: 'aspi-et', name: 'Aspirateur',  zone: 'Étage', icon: '🌀', weight: 2, when: { type: 'week' } },
@@ -262,9 +269,11 @@ const CONFIG = {
     { id: 'pous-rd', name: 'Poussière',   zone: 'Rez-de-chaussée', icon: '🪶', weight: 2, when: { type: 'week' } },
     { id: 'aspi-rd', name: 'Aspirateur',  zone: 'Rez-de-chaussée', icon: '🌀', weight: 2, when: { type: 'week' } },
     { id: 'serp-rd', name: 'Serpillière', zone: 'Rez-de-chaussée', icon: '🫧', weight: 2, when: { type: 'week' }, note: "après l'aspirateur" },
-    { id: 'lv',      name: 'Vider le lave-vaisselle', icon: '🍽️', weight: 3, when: { type: 'daily' } },
-    { id: 'lessive', name: 'Lessive',     icon: '🧺', weight: 3, when: { type: 'days', days: [3, 6] } },
-    { id: 'repass',  name: 'Repassage',   icon: '👔', weight: 3, when: { type: 'days', days: [0] } },
+    { id: 'lv-a',    name: 'Vider le lave-vaisselle', icon: '🍽️', weight: 2, when: { type: 'days', days: [1, 3, 5, 0] }, exclude: ['maman'], group: 'lv' },
+    { id: 'lv-b',    name: 'Vider le lave-vaisselle', icon: '🍽️', weight: 2, when: { type: 'days', days: [2, 4, 6] },    exclude: ['maman'], group: 'lv' },
+    { id: 'lessive', name: 'Lessive',     icon: '🧺', weight: 3, when: { type: 'days', days: [3, 6] },
+      steps: ['Lancer la machine', 'Passer au sèche-linge'] },
+    { id: 'repass',  name: 'Repassage',   icon: '👔', weight: 3, when: { type: 'after', needs: 'lessive' } },
     { id: 'bacs',    name: 'Sortir les bacs dans la rue', icon: '🚛', weight: 2, when: { type: 'pickup' } },
     { id: 'sacs',    name: 'Descendre les sacs dans les bacs extérieurs', icon: '🗑️', weight: 1, when: { type: 'week' }, note: 'dès que la poubelle est pleine' },
   ],
@@ -419,25 +428,32 @@ function computeWeek(i) {
   const last = weeks[i - 1] || {};
   const seen = {};                       // seen[pid|tid] = nb de fois sur les 8 dernières semaines
   for (let k = Math.max(0, i - 8); k < i; k++) for (const tid in weeks[k]) { const s = weeks[k][tid] + '|' + tid; seen[s] = (seen[s] || 0) + 1; }
+  // groupe (ex. lave-vaisselle) : qui l'avait les 2 semaines d'avant → pas une 3e fois de suite
+  const inGroup = (w, g, pid) => !!w && CONFIG.tasks.some(t => t.group === g && w[t.id] === pid);
+  const tired = (g, pid) => inGroup(weeks[i - 1], g, pid) && inGroup(weeks[i - 2], g, pid);
+  // les corvées les plus contraintes sont placées en premier
+  const hard = t => (t.exclude ? 2 : 0) + (t.group ? 1 : 0);
   let best = null, bestScore = Infinity;
   for (let trial = 0; trial < 400; trial++) {
     const load = Object.fromEntries(ids.map(id => [id, 0]));
-    const a = {}; let fair = 0, ok = true;
-    for (const t of shuffle(CONFIG.tasks.slice(), r)) {
-      const c = shuffle(ids.filter(id => id !== last[t.id]), r);
+    const a = {}; let fair = 0, broken = 0;
+    for (const t of shuffle(CONFIG.tasks.slice(), r).sort((x, y) => hard(y) - hard(x))) {
+      const allowed = ids.filter(id => !(t.exclude || []).includes(id));
+      const ok = id => id !== last[t.id]
+        && !(t.group && (tired(t.group, id) || CONFIG.tasks.some(o => o.group === t.group && a[o.id] === id)));
+      let c = shuffle(allowed.filter(ok), r);
+      if (!c.length) { c = shuffle(allowed.slice(), r); broken++; }   // secours : jamais bloqué
       const pid = c.find(id => load[id] + t.weight <= avg + 1) || c[0];
-      if (!pid) { ok = false; break; }
       a[t.id] = pid; load[pid] += t.weight; fair += (seen[pid + '|' + t.id] || 0) ** 2;
     }
-    if (!ok) continue;
-    const score = ids.reduce((s, id) => s + (load[id] - avg) ** 2, 0) * 4 + fair * .6 + r() * 4;
+    const score = ids.reduce((s, id) => s + (load[id] - avg) ** 2, 0) * 4 + fair * .6 + broken * 1000 + r() * 4;
     if (score < bestScore) { bestScore = score; best = a; }
   }
   return best;
 }
 // Cache des tirages (recalculé automatiquement si la liste des corvées ou des personnes change)
 const CACHE_KEY = 'corvees.weeks';
-const CACHE_SIG = JSON.stringify([CONFIG.seed, CONFIG.epoch, CONFIG.people.map(p => p.id), CONFIG.tasks.map(t => [t.id, t.weight])]);
+const CACHE_SIG = JSON.stringify([CONFIG.seed, CONFIG.epoch, CONFIG.people.map(p => p.id), CONFIG.tasks.map(t => [t.id, t.weight, t.exclude, t.group]), 2]);
 try { const c = JSON.parse(localStorage.getItem(CACHE_KEY)); if (c && c.sig === CACHE_SIG) weeks.push(...c.weeks); } catch (e) {}
 function assignment(i) {
   if (i < 0) i = 0;
@@ -450,10 +466,18 @@ function assignment(i) {
 const tasksOf = (pid, i) => { const a = assignment(i); return CONFIG.tasks.filter(t => a[t.id] === pid); };
 
 /* ---------- ce qu'il faut faire un jour donné ---------- */
+const isWeekly = t => t.when.type === 'week' || t.when.type === 'after';
+const task = id => CONFIG.tasks.find(t => t.id === id);
+/* occurrences d'un jour ; les étapes (steps) donnent une ligne chacune, verrouillée tant que la précédente n'est pas cochée */
 function occurrences(t, d) {
   const w = t.when, day = d.getDay(), k = key(d);
-  if (w.type === 'daily') return [{ id: `${t.id}|${k}`, label: t.name }];
-  if (w.type === 'days') return w.days.includes(day) ? [{ id: `${t.id}|${k}`, label: t.name }] : [];
+  const due = w.type === 'daily' || (w.type === 'days' && w.days.includes(day));
+  if (due && t.steps) return t.steps.map((s, i) => {
+    const prev = i ? `${t.id}|${k}|${i}` : null;
+    return { id: `${t.id}|${k}|${i + 1}`, label: `${t.name} · ${s}`, step: i + 1,
+             locked: prev && !state.checks[prev] ? `D'abord : ${t.steps[i - 1].toLowerCase()}` : null };
+  });
+  if (due) return [{ id: `${t.id}|${k}`, label: t.name }];
   if (w.type === 'pickup') {
     return Object.entries(pickup()).filter(([, pd]) => (pd + 6) % 7 === day)
       .map(([kind]) => ({ id: `${t.id}|${kind}|${k}`, label: `Sortir le bac ${PICKUP_LABEL[kind].name.toLowerCase()}`,
@@ -466,7 +490,26 @@ function scheduleLabel(t) {
   if (w.type === 'daily') return 'tous les jours';
   if (w.type === 'days') return w.days.map(d => DSHORT[d]).join(' + ');
   if (w.type === 'pickup') { const p = pickup(); return `${DSHORT[(p.om+6)%7]} + ${DSHORT[(p.tri+6)%7]} soir`; }
+  if (w.type === 'after') return `après la ${task(w.needs).name.toLowerCase()}`;
   return '1×/sem';
+}
+/* la corvée « needs » a-t-elle été entièrement faite (toutes ses étapes) un jour de cette semaine ? */
+function needsDone(t, mon) {
+  const need = task(t.when.needs);
+  for (let d = mon, i = 0; i < 7; i++, d = addDays(d, 1)) {
+    const occ = occurrences(need, d);
+    if (occ.length && occ.every(o => state.checks[o.id])) return true;
+  }
+  return false;
+}
+/* l'élément hebdomadaire d'une corvée 'week' / 'after' */
+function weekItem(t, mon) {
+  const it = { id: `${t.id}|${key(mon)}` };
+  if (t.when.type === 'after' && !needsDone(t, mon)) {
+    const need = task(t.when.needs);
+    it.locked = `En attente : ${need.name.toLowerCase()}${need.steps ? ' et ' + need.steps[need.steps.length - 1].toLowerCase().replace(/^passer au /, '') : ''}`;
+  }
+  return it;
 }
 const title = t => t.zone ? `${t.name} · ${t.zone}` : t.name;
 
@@ -475,7 +518,7 @@ function weekProgress(pid, now) {
   const wi = weekIndex(now), mon = mondayOf(now), today = startOfDay(now);
   return tasksOf(pid, wi).map(t => {
     const ids = [];
-    if (t.when.type === 'week') ids.push(`${t.id}|${key(mon)}`);
+    if (isWeekly(t)) ids.push(`${t.id}|${key(mon)}`);
     else for (let d = mon; d <= today; d = addDays(d, 1)) occurrences(t, d).forEach(o => ids.push(o.id));
     return { t, due: ids.length, done: ids.filter(id => state.checks[id]).length };
   });
@@ -484,7 +527,7 @@ function weekProgress(pid, now) {
 function todayProgress(pid, now) {
   const mon = key(mondayOf(now)), ids = [];
   for (const t of tasksOf(pid, weekIndex(now))) {
-    if (t.when.type === 'week') ids.push(`${t.id}|${mon}`);
+    if (isWeekly(t)) ids.push(`${t.id}|${mon}`);
     else occurrences(t, now).forEach(o => ids.push(o.id));
   }
   return { due: ids.length, done: ids.filter(id => state.checks[id]).length };
@@ -502,22 +545,27 @@ function avatar(p) {
   return `<div class="avatar" style="${bg}">${esc(p.name[0])}</div>`;
 }
 const CHECK = '<div class="check"><svg viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg></div>';
-const row = (icon, t1, t2, id) => `<div class="row tap ${state.checks[id] ? 'done' : ''}" data-check="${esc(id)}">
+const LOCK = '<div class="check lock"><svg viewBox="0 0 24 24"><rect x="6" y="11" width="12" height="9" rx="2"/><path d="M8.5 11V8a3.5 3.5 0 0 1 7 0v3"/></svg></div>';
+const row = (icon, t1, t2, id, locked) => locked && !state.checks[id]
+  ? `<div class="row tap locked" data-locked="${esc(locked)}"><div class="ico">${icon}</div><div class="txt"><div class="t1">${esc(t1)}</div>
+     <div class="t2">🔒 ${esc(locked)}</div></div>${LOCK}</div>`
+  : `<div class="row tap ${state.checks[id] ? 'done' : ''}" data-check="${esc(id)}">
   <div class="ico">${icon}</div><div class="txt"><div class="t1">${esc(t1)}</div>${t2 ? `<div class="t2">${esc(t2)}</div>` : ''}</div>${CHECK}</div>`;
 
 function renderToday() {
   const me = person(state.me);
   if (!me) { $('#v-today').innerHTML = ''; return; }
-  const now = new Date(), wi = weekIndex(now), mine = tasksOf(me.id, wi), mon = key(mondayOf(now));
+  const now = new Date(), wi = weekIndex(now), mine = tasksOf(me.id, wi), monD = mondayOf(now);
   const todayItems = [], weekItems = [], later = [];
   for (const t of mine) {
-    if (t.when.type === 'week') weekItems.push({ t, id: `${t.id}|${mon}` });
+    if (isWeekly(t)) weekItems.push({ t, ...weekItem(t, monD) });
     else occurrences(t, now).forEach(o => todayItems.push({ t, ...o }));
   }
   for (let d = addDays(now, 1); d.getDay() !== 1; d = addDays(d, 1)) {
-    for (const t of mine) if (t.when.type !== 'week') occurrences(t, d).forEach(o => later.push({ t, d, ...o }));
+    for (const t of mine) if (!isWeekly(t) && occurrences(t, d).length) later.push({ t, d, label: t.name });
   }
-  const all = [...todayItems.map(x => x.id), ...weekItems.map(x => x.id)];
+  // une corvée verrouillée ne compte pas encore dans « à faire »
+  const all = [...todayItems, ...weekItems].filter(x => !x.locked || state.checks[x.id]).map(x => x.id);
   const done = all.filter(id => state.checks[id]).length, pct = all.length ? done / all.length : 1;
   const C = 2 * Math.PI * 33;
   const dateStr = now.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' });
@@ -537,12 +585,14 @@ function renderToday() {
   }
 
   h += `<h2>Aujourd'hui</h2><div class="card glass">`;
-  h += todayItems.length ? todayItems.map(x => row(x.t.icon, x.label, x.sub || x.t.note, x.id)).join('')
+  h += todayItems.length ? todayItems.map(x => row(x.t.icon, x.label, x.sub || x.t.note, x.id, x.locked)).join('')
                          : `<div class="empty"><b>☀️</b>Rien de prévu aujourd'hui</div>`;
   h += `</div>`;
   if (weekItems.length) {
     h += `<h2>Cette semaine · ${daysLeft === 1 ? "dernier jour !" : `encore ${daysLeft} jours`}</h2><div class="card glass">`;
-    h += weekItems.map(x => row(x.t.icon, title(x.t), x.t.note ? `quand tu veux, ${x.t.note}` : 'quand tu veux avant dimanche soir', x.id)).join('');
+    h += weekItems.map(x => row(x.t.icon, title(x.t),
+      x.t.when.type === 'after' ? 'débloqué : à faire avant dimanche soir'
+      : x.t.note ? `quand tu veux, ${x.t.note}` : 'quand tu veux avant dimanche soir', x.id, x.locked)).join('');
     h += `</div>`;
   }
   if (later.length) {
@@ -684,6 +734,8 @@ function toast(msg) {
 document.addEventListener('click', e => {
   const tab = e.target.closest('[data-tab],[data-view]');
   if (tab) { showView(tab.dataset.tab || tab.dataset.view); return; }
+  const lk = e.target.closest('[data-locked]');
+  if (lk) { toast('🔒 ' + lk.dataset.locked); return; }
   const ck = e.target.closest('[data-check]');
   if (ck) {
     const id = ck.dataset.check;
